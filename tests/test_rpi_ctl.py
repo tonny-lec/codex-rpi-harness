@@ -418,6 +418,63 @@ class TestRpiCtl(unittest.TestCase):
         self.assertIn("Approve adding migration in separate step", eval_md)
         self.assertIn("README.md", eval_md)
 
+    def _convert_to_legacy_blocked_state(self, task_dir: Path, eval_rounds: int = 2) -> None:
+        state_path = task_dir / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["phase"] = "blocked"
+        state["eval_rounds"] = eval_rounds
+        state.pop("total_eval_rounds", None)
+        state.pop("cycle", None)
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+    def test_legacy_state_preserves_total_eval_rounds_on_cycle_reset(self) -> None:
+        # Case 1: legacy blocked -> start-plan
+        task_dir_plan = self._bootstrap_to_implementing("legacy-plan", "Legacy plan retreat")
+        self._convert_to_legacy_blocked_state(task_dir_plan, eval_rounds=2)
+
+        res_sp = self.run_ctl("start-plan")
+        self.assertEqual(res_sp.returncode, 0, res_sp.stderr)
+        state_after_sp = json.loads((task_dir_plan / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state_after_sp["total_eval_rounds"], 2)
+        self.assertEqual(state_after_sp["eval_rounds"], 0)
+        self.assertEqual(state_after_sp["cycle"], 2)
+
+        self.write_valid_plan(task_dir_plan / "plan.md", body_extra="\nCycle 2.\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_pass = json.loads(
+            self.run_ctl("eval-end", "--verdict", "PASS", "--summary", "Passed in cycle 2").stdout
+        )
+        self.assertEqual(res_pass["cycle"], 2)
+        self.assertEqual(res_pass["eval_rounds"], 1)
+        self.assertEqual(res_pass["total_eval_rounds"], 3)
+
+        # Case 2: legacy blocked -> start-research -> finish-research -> start-plan
+        self.assertEqual(self.run_ctl("clear").returncode, 0)
+        task_dir_res = self._bootstrap_to_implementing("legacy-res", "Legacy research retreat")
+        self._convert_to_legacy_blocked_state(task_dir_res, eval_rounds=2)
+
+        res_sr = self.run_ctl("start-research")
+        self.assertEqual(res_sr.returncode, 0, res_sr.stderr)
+        state_after_sr = json.loads((task_dir_res / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state_after_sr["total_eval_rounds"], 2)
+        self.assertEqual(state_after_sr["eval_rounds"], 0)
+        self.assertEqual(state_after_sr["cycle"], 2)
+
+        self.assertEqual(self.run_ctl("finish-research").returncode, 0)
+        self.assertEqual(self.run_ctl("start-plan").returncode, 0)
+        self.write_valid_plan(task_dir_res / "plan.md", body_extra="\nCycle 2 after research.\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_pass2 = json.loads(
+            self.run_ctl("eval-end", "--verdict", "PASS", "--summary", "Passed after research").stdout
+        )
+        self.assertEqual(res_pass2["cycle"], 2)
+        self.assertEqual(res_pass2["eval_rounds"], 1)
+        self.assertEqual(res_pass2["total_eval_rounds"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

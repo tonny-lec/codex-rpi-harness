@@ -179,6 +179,13 @@ def load_state(task_dir: Path) -> dict[str, Any]:
     return json.loads(state_path.read_text(encoding="utf-8"))
 
 
+def get_total_eval_rounds(state: dict[str, Any]) -> int:
+    val = state.get("total_eval_rounds")
+    if val is not None:
+        return int(val)
+    return int(state.get("eval_rounds", 0))
+
+
 def save_state(task_dir: Path, state: dict[str, Any]) -> None:
     state["updated_at"] = utc_now()
     state_path = task_dir / "state.json"
@@ -569,6 +576,7 @@ def cmd_start_research(args: argparse.Namespace) -> None:
     archived_plan: Path | None = None
     if prev_phase == "blocked":
         archived_plan = archive_plan_file(task_dir, old_cycle)
+        state["total_eval_rounds"] = get_total_eval_rounds(state)
         state["cycle"] = old_cycle + 1
         state["eval_rounds"] = 0
     else:
@@ -646,6 +654,7 @@ def cmd_start_plan(args: argparse.Namespace) -> None:
         )
         archived_plan = archive_plan_file(task_dir, old_cycle)
         plan_path.write_text(render_plan_template(state), encoding="utf-8")
+        state["total_eval_rounds"] = get_total_eval_rounds(state)
         state["cycle"] = old_cycle + 1
         state["eval_rounds"] = 0
         state["recommended_next"] = None
@@ -806,7 +815,7 @@ def cmd_eval_begin(args: argparse.Namespace) -> None:
                 "pre_eval_tree_hash": tree_hash,
                 "cycle": int(state.get("cycle", 1)),
                 "eval_round_next": int(state.get("eval_rounds", 0)) + 1,
-                "total_eval_rounds": int(state.get("total_eval_rounds", state.get("eval_rounds", 0))),
+                "total_eval_rounds": get_total_eval_rounds(state),
                 "max_eval_rounds": int(state.get("max_eval_rounds", 2)),
             },
             indent=2,
@@ -867,7 +876,7 @@ def cmd_eval_end(args: argparse.Namespace) -> None:
         )
 
     round_num = int(state.get("eval_rounds", 0)) + 1
-    total_rounds = int(state.get("total_eval_rounds", state.get("eval_rounds", 0))) + 1
+    total_rounds = get_total_eval_rounds(state) + 1
 
     if verdict == "PASS":
         append_evaluation_entry(
