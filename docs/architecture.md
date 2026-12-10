@@ -1,5 +1,7 @@
 # Architecture: Codex RPI Harness
 
+English | [日本語](architecture.ja.md)
+
 `codex-rpi-harness` is a personal, repository-agnostic harness for **Codex CLI** designed around 2025–2026 best practices in **Context Engineering** and **Harness Engineering**.
 
 ## 1. Problems Addressed

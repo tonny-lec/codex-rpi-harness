@@ -1,5 +1,7 @@
 # codex-rpi-harness
 
+English | [日本語](README.ja.md)
+
 Ephemeral-Session **RPI (Research → Plan → Implement)** personal harness for **Codex CLI**, combining Context Engineering and Harness Engineering:
 
 - **Zero Context Rot**: Separate physical Codex sessions for Research, Plan, and Implement, bridged by durable work records outside your repo (`~/.codex/work/<repo-slug>/<task-id>/`).
