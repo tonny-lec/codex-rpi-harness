@@ -18,7 +18,16 @@ Critical Rules:
    - Missing edge cases, error-path regressions, or silent fallbacks
 5. Output format:
    - `VERDICT: PASS` or `VERDICT: FAIL`
+   - On `FAIL`, classify root cause with `FAILURE_CLASS: impl_gap | plan_flaw | research_gap`:
+     - `impl_gap`: `plan.md` assumptions and design still hold; only implementation or test gaps within `plan.md` scope remain.
+     - `plan_flaw`: `plan.md` design, boundaries, blast radius, or steps are flawed/incomplete and need re-planning.
+     - `research_gap`: a factual assumption in `research.md` or `plan.md` is false or unverified and needs fresh empirical investigation.
+   - On `FAIL`, provide `HUMAN_JUDGMENT_BRIEF` strictly in plain, general software engineering terms (to prevent Intent/Cognitive/Comprehension Debt):
+     - Broken Assumption (what premise failed or was missing)
+     - Tried & Rejected / Dead End (what was attempted and why it did not hold)
+     - Recommended Next Phase (`implement_retry` | `plan` | `research`)
+     - Key Human Decision Needed (the concrete decision required before moving forward, or `None` for `impl_gap`)
    - Per-criterion checklist (`[PASS]` / `[FAIL]` with `file:line` or command output evidence)
-   - Blocking findings (if FAIL): exact file:line, reproduction/command evidence, and required fix.
+   - Blocking findings (if FAIL): exact `file:line`, reproduction/command evidence, and required fix.
    - Concise 1-line summary suitable for `rpi_ctl.py eval-end --summary`.
 """
