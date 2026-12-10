@@ -65,13 +65,20 @@ $rpi-implement
 - リポジトリ編集前に `plan_approved`、`plan_hash`、`HEAD` の一致を機械検証します。
 - Layer 2 の手順に沿って実装し、検証コマンドを実行します。
 - `eval-begin` → Fresh Context の `evaluator` サブエージェント起動 → `eval-end` を実行します。
-- 修正ラウンドは最大 **2 回**までです。2 回連続で `FAIL` になるか計画の前提が崩れた場合は、`dead_ends` を記録して `phase = "blocked"` に遷移して停止します（セッションを破棄し、新しいセッションで再計画します）。
+- 修正ラウンドは 1 サイクルにつき最大 **2 回**までです（`impl_gap` のみ）。`plan_flaw`・`research_gap`・2 回目の `impl_gap` `FAIL`・Read-Only 違反・計画前提の崩壊時は、`evaluation.md` へ平易な判断サマリとツリー差分スナップショットを記録して `phase = "blocked"` に遷移し停止します（セッションを破棄し、新しいセッションで `$rpi-plan` または `$rpi-research` から再突入します。復帰時は `--stash` で失敗差分を非破壊退避し、旧計画を `plan.cycle-<N>.md` へ退避・リセットできます）。
 
 ## トラブルシューティング
 
 - **現在のタスク状態を確認する**:
   ```bash
   python3 ~/.codex/scripts/rpi_ctl.py status
+  ```
+- **`blocked` 状態から未コミット差分を残したまま Plan / Research へ戻る**:
+  `evaluation.md` を確認後、手動でツリーをクリーンにするか、`--stash` で非破壊退避しつつ次サイクルへ復帰します：
+  ```bash
+  python3 ~/.codex/scripts/rpi_ctl.py start-plan --stash
+  # 調査前提が崩れた場合:
+  python3 ~/.codex/scripts/rpi_ctl.py start-research --stash
   ```
 - **中断・放棄した `CURRENT` ポインタを解除する**（`~/.codex/work/` 配下の履歴自体は残ります）:
   ```bash
