@@ -1,0 +1,16 @@
+# Codex RPI Harness — config.toml snippet
+# Merge these settings into ~/.codex/config.toml (install.sh checks/applies safely).
+
+sandbox_mode = "workspace-write"
+
+[features]
+codex_hooks = true
+multi_agent = true
+
+[sandbox_workspace_write]
+# Allows durable RPI work records outside the target repository.
+# Replace $HOME with your concrete home directory path when editing manually.
+writable_roots = ["$HOME/.codex/work"]
+
+[agents]
+max_threads = 4
