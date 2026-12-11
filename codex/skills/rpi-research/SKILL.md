@@ -13,12 +13,17 @@ Goal: Investigate the problem empirically, prove or falsify hypotheses with real
 1. Do NOT modify repository code as a lasting change. If you write temporary probe scripts/edits to test a hypothesis, you MUST revert them before finishing.
 2. Separate observed facts (`path:line` + command output) from assumptions. Never cite unverified behavior as fact.
 3. Keep the parent context lean: delegate broad codebase/log searches to the `explorer` subagent and collect concise `path:line` findings.
+4. **Follow-up Research on Re-entry**: When returning from `blocked`, `plan_draft`, or `research_done`, preserve prior verified facts in `research.md`, read `evaluation.md` and `state.json` `dead_ends`, append new findings under `## Cycle <N> Follow-up Research`, and explicitly mark any disproved prior facts as `INVALIDATED`. Do NOT read `plan.cycle-*.md` by default.
 
 ## Procedure
-1. **Check or initialize task state**:
+1. **Check, initialize, or re-enter task state**:
    - Run `python3 ~/.codex/scripts/rpi_ctl.py status`.
    - If `"active": false`, initialize a new task:
      `python3 ~/.codex/scripts/rpi_ctl.py init --title "<concise task title>"`
+   - If `"active": true` and `phase` is `"blocked"`, `"plan_draft"`, or `"research_done"`:
+     - If `live.git_dirty` is `true`, stop and ask the user whether to clean the working tree manually or run `python3 ~/.codex/scripts/rpi_ctl.py start-research --stash` (non-destructive `git stash push -u` logged in `evaluation.md`).
+     - Run `python3 ~/.codex/scripts/rpi_ctl.py start-research` (or `--stash` once approved).
+     - Read `<task_dir>/state.json` (`dead_ends`), `<task_dir>/evaluation.md` (if present), and existing `<task_dir>/research.md` (do NOT load `plan.cycle-*.md` by default).
    - Note the returned `task_dir` (`~/.codex/work/<repo-slug>/<task-id>/`) and `research_path`.
 2. **Explore & formulate hypotheses**:
    - Use `explorer` subagent (if available) or targeted searches to map entry points, call sites, tests, and constraints.

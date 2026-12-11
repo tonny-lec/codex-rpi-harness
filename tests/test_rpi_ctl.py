@@ -157,6 +157,14 @@ class TestRpiCtl(unittest.TestCase):
         self.assertNotEqual(res_ee.returncode, 0)
         self.assertIn("read-only violation", res_ee.stderr)
 
+        state = json.loads((task_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["phase"], "blocked")
+        self.assertEqual(state["last_failure_class"], "read_only_violation")
+        self.assertEqual(state["recommended_next"], "plan")
+        eval_log = (task_dir / "evaluation.md").read_text(encoding="utf-8")
+        self.assertIn("Read-Only Violation", eval_log)
+        self.assertIn("sneaky.txt", eval_log)
+
     def test_two_consecutive_fails_block_task_and_record_dead_ends(self) -> None:
         res = self.run_ctl("init", "--title", "Two fails", "--task-id", "two-fails")
         task_dir = Path(json.loads(res.stdout)["task_dir"])
@@ -185,6 +193,287 @@ class TestRpiCtl(unittest.TestCase):
         state = json.loads((task_dir / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["phase"], "blocked")
         self.assertGreaterEqual(len(state["dead_ends"]), 3)
+
+    def _bootstrap_to_implementing(self, task_id: str, title: str) -> Path:
+        res = self.run_ctl("init", "--title", title, "--task-id", task_id)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        task_dir = Path(json.loads(res.stdout)["task_dir"])
+        self.assertEqual(self.run_ctl("finish-research").returncode, 0)
+        self.assertEqual(self.run_ctl("start-plan").returncode, 0)
+        self.write_valid_plan(task_dir / "plan.md", body_extra=f"\n<!-- {task_id} -->\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+        return task_dir
+
+    def test_early_retreat_on_plan_flaw_and_research_gap(self) -> None:
+        # Case A: Round 1 plan_flaw -> immediate blocked + recommended_next == plan
+        self._bootstrap_to_implementing("plan-flaw-task", "Plan flaw check")
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+
+        # --failure-class rejected on PASS without breaking eval_in_progress
+        res_bad = self.run_ctl(
+            "eval-end", "--verdict", "PASS", "--failure-class", "plan_flaw", "--summary", "Invalid"
+        )
+        self.assertNotEqual(res_bad.returncode, 0)
+
+        res_pf = self.run_ctl(
+            "eval-end",
+            "--verdict",
+            "FAIL",
+            "--failure-class",
+            "plan_flaw",
+            "--summary",
+            "Wrong boundary in plan",
+            "--broken-assumption",
+            "Auth middleware is stateless",
+            "--human-decision",
+            "Choose session store or JWT",
+        )
+        self.assertEqual(res_pf.returncode, 0, res_pf.stderr)
+        d_pf = json.loads(res_pf.stdout)
+        self.assertEqual(d_pf["phase"], "blocked")
+        self.assertTrue(d_pf["retreat_required"])
+        self.assertEqual(d_pf["failure_class"], "plan_flaw")
+        self.assertEqual(d_pf["recommended_next"], "plan")
+        self.assertEqual(d_pf["eval_rounds"], 1)
+
+        # Case B: Round 1 research_gap -> immediate blocked + recommended_next == research
+        self.assertEqual(self.run_ctl("clear").returncode, 0)
+        self._bootstrap_to_implementing("research-gap-task", "Research gap check")
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_rg = self.run_ctl(
+            "eval-end",
+            "--verdict",
+            "FAIL",
+            "--failure-class",
+            "research_gap",
+            "--summary",
+            "Underlying API lacks batch endpoint",
+        )
+        self.assertEqual(res_rg.returncode, 0, res_rg.stderr)
+        d_rg = json.loads(res_rg.stdout)
+        self.assertEqual(d_rg["phase"], "blocked")
+        self.assertTrue(d_rg["retreat_required"])
+        self.assertEqual(d_rg["failure_class"], "research_gap")
+        self.assertEqual(d_rg["recommended_next"], "research")
+        self.assertEqual(d_rg["eval_rounds"], 1)
+
+    def test_blocked_retreat_to_plan_with_stash_cycle_reset_and_plan_archive(self) -> None:
+        task_dir = self._bootstrap_to_implementing("retreat-plan", "Retreat to plan")
+        (self.repo / "README.md").write_text("failed attempt\n", encoding="utf-8")
+        (self.repo / "untracked_tmp.txt").write_text("temp artifact\n", encoding="utf-8")
+
+        # 2x impl_gap FAIL -> blocked
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        r1 = json.loads(
+            self.run_ctl("eval-end", "--verdict", "FAIL", "--failure-class", "impl_gap", "--summary", "Gap 1").stdout
+        )
+        self.assertEqual(r1["phase"], "implementing")
+        self.assertFalse(r1["retreat_required"])
+
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        r2 = json.loads(
+            self.run_ctl("eval-end", "--verdict", "FAIL", "--failure-class", "impl_gap", "--summary", "Gap 2").stdout
+        )
+        self.assertEqual(r2["phase"], "blocked")
+        self.assertTrue(r2["retreat_required"])
+
+        # start-plan refuses dirty tree without --stash
+        res_dirty_plan = self.run_ctl("start-plan")
+        self.assertNotEqual(res_dirty_plan.returncode, 0)
+        self.assertIn("--stash", res_dirty_plan.stderr)
+
+        # start-plan --stash cleans tree, archives plan.cycle-1.md, resets plan.md, advances cycle
+        res_sp = self.run_ctl("start-plan", "--stash")
+        self.assertEqual(res_sp.returncode, 0, res_sp.stderr)
+        d_sp = json.loads(res_sp.stdout)
+        self.assertEqual(d_sp["phase"], "plan_draft")
+        self.assertEqual(d_sp["cycle"], 2)
+        self.assertEqual(d_sp["eval_rounds"], 0)
+        self.assertIsNotNone(d_sp["stash"])
+        self.assertFalse((self.repo / "untracked_tmp.txt").exists())
+        self.assertEqual((self.repo / "README.md").read_text(encoding="utf-8"), "hello\n")
+
+        archived = task_dir / "plan.cycle-1.md"
+        self.assertTrue(archived.is_file())
+        self.assertIn("retreat-plan", archived.read_text(encoding="utf-8"))
+        reset_plan = (task_dir / "plan.md").read_text(encoding="utf-8")
+        self.assertNotIn("<!-- retreat-plan -->", reset_plan)
+        self.assertIn("## Layer 1", reset_plan)
+        self.assertIn("## Layer 2", reset_plan)
+
+        state = json.loads((task_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["cycle"], 2)
+        self.assertEqual(state["eval_rounds"], 0)
+        self.assertEqual(state["total_eval_rounds"], 2)
+        self.assertEqual(len(state["stashes"]), 1)
+
+        # Cycle 2 gets 2 full rounds and passes
+        self.write_valid_plan(task_dir / "plan.md", body_extra="\nCycle 2 plan.\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        c2_r1 = json.loads(
+            self.run_ctl("eval-end", "--verdict", "FAIL", "--summary", "Minor C2 gap").stdout
+        )
+        self.assertEqual(c2_r1["phase"], "implementing")
+        self.assertEqual(c2_r1["cycle"], 2)
+        self.assertEqual(c2_r1["eval_rounds"], 1)
+        self.assertEqual(c2_r1["total_eval_rounds"], 3)
+
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        c2_r2 = json.loads(
+            self.run_ctl("eval-end", "--verdict", "PASS", "--summary", "Cycle 2 passed").stdout
+        )
+        self.assertEqual(c2_r2["phase"], "done")
+        self.assertEqual(c2_r2["cycle"], 2)
+        self.assertEqual(c2_r2["eval_rounds"], 2)
+        self.assertEqual(c2_r2["total_eval_rounds"], 4)
+
+        eval_md = (task_dir / "evaluation.md").read_text(encoding="utf-8")
+        self.assertIn("## Cycle 2 / Round 1 — FAIL", eval_md)
+        self.assertIn("## Cycle 2 / Round 2 — PASS", eval_md)
+        self.assertIn("### Stashed Failed Working Tree", eval_md)
+
+    def test_blocked_retreat_to_research_and_full_cycle_2(self) -> None:
+        task_dir = self._bootstrap_to_implementing("retreat-research", "Retreat to research")
+        research_path = task_dir / "research.md"
+        research_path.write_text(
+            research_path.read_text(encoding="utf-8") + "\nCycle 1 confirmed fact.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "README.md").write_text("broken assumption edit\n", encoding="utf-8")
+
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_rg = self.run_ctl(
+            "eval-end",
+            "--verdict",
+            "FAIL",
+            "--failure-class",
+            "research_gap",
+            "--summary",
+            "Need re-investigation",
+        )
+        self.assertEqual(json.loads(res_rg.stdout)["phase"], "blocked")
+
+        # start-research refuses dirty tree without --stash
+        self.assertNotEqual(self.run_ctl("start-research").returncode, 0)
+
+        res_sr = self.run_ctl("start-research", "--stash")
+        self.assertEqual(res_sr.returncode, 0, res_sr.stderr)
+        d_sr = json.loads(res_sr.stdout)
+        self.assertEqual(d_sr["phase"], "research_in_progress")
+        self.assertEqual(d_sr["cycle"], 2)
+        self.assertEqual(d_sr["eval_rounds"], 0)
+        self.assertTrue((task_dir / "plan.cycle-1.md").is_file())
+        self.assertFalse((task_dir / "plan.md").exists())
+
+        res_text = research_path.read_text(encoding="utf-8")
+        self.assertIn("Cycle 1 confirmed fact.", res_text)
+        self.assertIn("## Cycle 2 Follow-up Research", res_text)
+
+        # finish-research -> start-plan keeps cycle=2 (no double increment) and seeds clean plan.md
+        self.assertEqual(self.run_ctl("finish-research").returncode, 0)
+        res_sp = self.run_ctl("start-plan")
+        self.assertEqual(res_sp.returncode, 0, res_sp.stderr)
+        d_sp = json.loads(res_sp.stdout)
+        self.assertEqual(d_sp["cycle"], 2)
+        self.assertTrue((task_dir / "plan.md").is_file())
+
+        self.write_valid_plan(task_dir / "plan.md", body_extra="\nCycle 2 after research.\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_pass = self.run_ctl("eval-end", "--verdict", "PASS", "--summary", "Cycle 2 green")
+        self.assertEqual(res_pass.returncode, 0, res_pass.stderr)
+        self.assertEqual(json.loads(res_pass.stdout)["phase"], "done")
+
+    def test_manual_block_writes_structured_evaluation_entry(self) -> None:
+        task_dir = self._bootstrap_to_implementing("manual-block", "Manual block check")
+        (self.repo / "README.md").write_text("partial work\n", encoding="utf-8")
+
+        res = self.run_ctl(
+            "block",
+            "--reason",
+            "Re-plan trigger fired: schema migration required",
+            "--failure-class",
+            "research_gap",
+            "--broken-assumption",
+            "Existing table already has tenant_id column",
+            "--dead-end",
+            "Attempted query without migration",
+            "--human-decision",
+            "Approve adding migration in separate step",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["phase"], "blocked")
+        self.assertEqual(data["recommended_next"], "research")
+
+        eval_md = (task_dir / "evaluation.md").read_text(encoding="utf-8")
+        self.assertIn("## Cycle 1 / Blocked", eval_md)
+        self.assertIn("research_gap", eval_md)
+        self.assertIn("Existing table already has tenant_id column", eval_md)
+        self.assertIn("Approve adding migration in separate step", eval_md)
+        self.assertIn("README.md", eval_md)
+
+    def _convert_to_legacy_blocked_state(self, task_dir: Path, eval_rounds: int = 2) -> None:
+        state_path = task_dir / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["phase"] = "blocked"
+        state["eval_rounds"] = eval_rounds
+        state.pop("total_eval_rounds", None)
+        state.pop("cycle", None)
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+    def test_legacy_state_preserves_total_eval_rounds_on_cycle_reset(self) -> None:
+        # Case 1: legacy blocked -> start-plan
+        task_dir_plan = self._bootstrap_to_implementing("legacy-plan", "Legacy plan retreat")
+        self._convert_to_legacy_blocked_state(task_dir_plan, eval_rounds=2)
+
+        res_sp = self.run_ctl("start-plan")
+        self.assertEqual(res_sp.returncode, 0, res_sp.stderr)
+        state_after_sp = json.loads((task_dir_plan / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state_after_sp["total_eval_rounds"], 2)
+        self.assertEqual(state_after_sp["eval_rounds"], 0)
+        self.assertEqual(state_after_sp["cycle"], 2)
+
+        self.write_valid_plan(task_dir_plan / "plan.md", body_extra="\nCycle 2.\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_pass = json.loads(
+            self.run_ctl("eval-end", "--verdict", "PASS", "--summary", "Passed in cycle 2").stdout
+        )
+        self.assertEqual(res_pass["cycle"], 2)
+        self.assertEqual(res_pass["eval_rounds"], 1)
+        self.assertEqual(res_pass["total_eval_rounds"], 3)
+
+        # Case 2: legacy blocked -> start-research -> finish-research -> start-plan
+        self.assertEqual(self.run_ctl("clear").returncode, 0)
+        task_dir_res = self._bootstrap_to_implementing("legacy-res", "Legacy research retreat")
+        self._convert_to_legacy_blocked_state(task_dir_res, eval_rounds=2)
+
+        res_sr = self.run_ctl("start-research")
+        self.assertEqual(res_sr.returncode, 0, res_sr.stderr)
+        state_after_sr = json.loads((task_dir_res / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state_after_sr["total_eval_rounds"], 2)
+        self.assertEqual(state_after_sr["eval_rounds"], 0)
+        self.assertEqual(state_after_sr["cycle"], 2)
+
+        self.assertEqual(self.run_ctl("finish-research").returncode, 0)
+        self.assertEqual(self.run_ctl("start-plan").returncode, 0)
+        self.write_valid_plan(task_dir_res / "plan.md", body_extra="\nCycle 2 after research.\n")
+        self.assertEqual(self.run_ctl("approve").returncode, 0)
+        self.assertEqual(self.run_ctl("start-implement").returncode, 0)
+        self.assertEqual(self.run_ctl("eval-begin").returncode, 0)
+        res_pass2 = json.loads(
+            self.run_ctl("eval-end", "--verdict", "PASS", "--summary", "Passed after research").stdout
+        )
+        self.assertEqual(res_pass2["cycle"], 2)
+        self.assertEqual(res_pass2["eval_rounds"], 1)
+        self.assertEqual(res_pass2["total_eval_rounds"], 3)
 
 
 if __name__ == "__main__":

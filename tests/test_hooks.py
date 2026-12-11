@@ -166,6 +166,49 @@ class TestHooks(unittest.TestCase):
         )
         self.assertEqual(res_eval_read.returncode, 0, res_eval_read.stderr)
 
+        # Mutating git/stash commands blocked during eval_in_progress; read-only stash inspection allowed
+        for cmd in (
+            "git stash",
+            "git stash push -u",
+            "git checkout main",
+            "git switch -c foo",
+            "git cherry-pick HEAD",
+        ):
+            res_block = self.run_hook(
+                PRE_HOOK,
+                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)},
+            )
+            self.assertEqual(res_block.returncode, 2, f"Expected block during eval for {cmd}")
+
+        for cmd in ("git stash list", "git stash show"):
+            res_allow = self.run_hook(
+                PRE_HOOK,
+                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)},
+            )
+            self.assertEqual(res_allow.returncode, 0, f"Expected allow during eval for {cmd}: {res_allow.stderr}")
+
+        # Block phase also blocks mutating git/stash commands while allowing read-only stash inspection
+        self.assertEqual(self.run_ctl("block", "--reason", "Check blocked git guards").returncode, 0)
+        for cmd in (
+            "git stash",
+            "git stash push",
+            "git checkout main",
+            "git switch -c foo",
+            "git cherry-pick HEAD",
+        ):
+            res_block = self.run_hook(
+                PRE_HOOK,
+                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)},
+            )
+            self.assertEqual(res_block.returncode, 2, f"Expected block during blocked phase for {cmd}")
+
+        for cmd in ("git stash list", "git stash show"):
+            res_allow = self.run_hook(
+                PRE_HOOK,
+                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)},
+            )
+            self.assertEqual(res_allow.returncode, 0, f"Expected allow during blocked phase for {cmd}: {res_allow.stderr}")
+
     def test_stop_hook_research_clean_tree(self) -> None:
         # Outside RPI: exit 0
         self.assertEqual(self.run_hook(STOP_HOOK, {"cwd": str(self.repo)}).returncode, 0)

@@ -11,15 +11,18 @@ Goal: Read the durable `research.md`, resolve ambiguities with the user, produce
 
 ## Rules
 1. Do NOT edit any repository files during Plan (`PreToolUse` hook enforces this).
-2. Read `<task_dir>/research.md` and `<task_dir>/state.json` first. Only inspect repo files for targeted confirmation where `research.md` left an explicit gap.
-3. **Reduce Cognitive & Intent Debt explicitly**:
+2. Read `<task_dir>/research.md`, `<task_dir>/state.json` (including `cycle` and `dead_ends`), and `<task_dir>/evaluation.md` (if it exists) first. Only inspect repo files for targeted confirmation where `research.md` or `evaluation.md` left an explicit gap.
+3. **Avoid Anchoring Bias on Re-plan**: When retreating from `blocked`, `start-plan` archives the failed plan to `plan.cycle-<N>.md` and seeds a clean `plan.md` template. Do NOT read `plan.cycle-*.md` by default—draft the new `plan.md` cleanly from `research.md`, `evaluation.md`, and `state.json` `dead_ends` so failed assumptions do not leak back in.
+4. **Reduce Cognitive & Intent Debt explicitly**:
    - **Layer 1 (`## Layer 1: Human Judgment Brief`)** MUST use only plain, general software engineering terminology (no repo-specific internal jargon without plain-language meaning), while preserving all substantive trade-offs, rejected alternatives, assumptions, non-goals, blast radius, and observable acceptance criteria.
    - **Layer 2 (`## Layer 2: Execution Spec`)** MUST capture exact file paths, symbol names, ordered implementation steps, verification commands, and re-plan triggers so a cold Implement session and Evaluator can execute without guessing.
 
 ## Procedure
-1. **Transition to `plan_draft`**:
-   - Run `python3 ~/.codex/scripts/rpi_ctl.py start-plan`.
-   - Read `<task_dir>/state.json` and `<task_dir>/research.md`.
+1. **Check state & transition to `plan_draft`**:
+   - Run `python3 ~/.codex/scripts/rpi_ctl.py status`.
+   - If `phase == "blocked"` and `live.git_dirty` is `true`, stop and ask the user whether to clean the working tree manually or run `python3 ~/.codex/scripts/rpi_ctl.py start-plan --stash` (non-destructive `git stash push -u` logged in `evaluation.md`).
+   - Run `python3 ~/.codex/scripts/rpi_ctl.py start-plan` (or `--stash` once approved).
+   - Read `<task_dir>/state.json`, `<task_dir>/research.md`, and `<task_dir>/evaluation.md` (if present). Do NOT load `plan.cycle-*.md` unless the user explicitly asks to inspect an old cycle.
 2. **Surface unresolved decisions BEFORE finalizing (if any)**:
    - If `research.md` reveals genuine architectural trade-offs or ambiguous requirements, present at most 2-3 crisp decision points (with your recommended option and rejected alternatives) to the user and get their call before locking the plan.
 3. **Author Two-Layer `<task_dir>/plan.md`**:

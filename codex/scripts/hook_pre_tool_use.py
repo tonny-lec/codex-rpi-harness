@@ -162,7 +162,8 @@ def shell_command_mutates_repo(cmd: str, work_root: Path) -> bool:
         r"\btee\b",
         r"\bsed\s+-i\b",
         r"\bperl\s+-[A-Za-z]*i\b",
-        r"\bgit\s+(apply|checkout\s+--|restore|reset|clean|mv|rm|add|commit)\b",
+        r"\bgit\s+(apply|checkout|switch|restore|reset|clean|cherry-pick|revert|merge|rebase|mv|rm|add|commit)\b",
+        r"\bgit\s+stash(?:\s+(?!list\b|show\b)|\s*$)",
         r"\bpatch\b",
         r"\b(mv|cp|rm|touch|truncate|install)\b",
         r"\bmkdir\b",
@@ -250,7 +251,8 @@ def main() -> None:
     if phase == "blocked":
         block(
             "Current RPI task is `blocked`. "
-            "Start a fresh Research/Plan session (`rpi_ctl.py start-plan` or new `init`) "
+            "Start a fresh Research/Plan session (`rpi_ctl.py start-plan [--stash]`, "
+            "`rpi_ctl.py start-research [--stash]`, or new `init`) "
             "or run `rpi_ctl.py clear` before editing."
         )
 

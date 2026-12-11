@@ -65,13 +65,20 @@ $rpi-implement
 - Verifies `plan_approved`, `plan_hash`, and `HEAD` match before editing any repo file.
 - Implements Layer 2 steps and runs verification commands.
 - Runs `eval-begin` → spawns fresh `evaluator` subagent → runs `eval-end`.
-- Allows at most **2** fix rounds; on 2 consecutive `FAIL` verdicts or a broken plan assumption, marks `phase = "blocked"` with `dead_ends` and stops cleanly so you can re-plan in a fresh session.
+- Allows at most **2** fix rounds per cycle (only for `impl_gap`); on a `plan_flaw`, `research_gap`, 2nd `impl_gap` `FAIL`, Read-Only violation, or broken plan assumption, marks `phase = "blocked"`, writes a plain-terms Human Judgment Brief + working-tree snapshot to `evaluation.md`, and stops cleanly so you can re-enter `$rpi-plan` or `$rpi-research` in a fresh session (use `--stash` on `start-plan` / `start-research` to non-destructively stash failed changes and archive the old `plan.md` to `plan.cycle-<N>.md`).
 
 ## Troubleshooting
 
 - **Inspect current task state**:
   ```bash
   python3 ~/.codex/scripts/rpi_ctl.py status
+  ```
+- **Return to Plan or Research from `blocked` with dirty changes**:
+  Inspect `evaluation.md`, then either clean your working tree manually or let `rpi_ctl.py` non-destructively stash failed changes and start Cycle N+1:
+  ```bash
+  python3 ~/.codex/scripts/rpi_ctl.py start-plan --stash
+  # or, if factual assumptions broke:
+  python3 ~/.codex/scripts/rpi_ctl.py start-research --stash
   ```
 - **Clear a stuck or abandoned `CURRENT` pointer** (history in `~/.codex/work/` is preserved):
   ```bash

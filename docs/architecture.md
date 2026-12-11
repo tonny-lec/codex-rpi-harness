@@ -17,10 +17,10 @@ Running Research → Plan → Implement inside a single continuous chat thread d
 ### A. Ephemeral Sessions × Durable Work Records
 Sessions are disposable; verified facts, decisions, and state locks live on disk outside the target repository under `~/.codex/work/<repo-slug>/<task-id>/`:
 
-- `state.json`: Deterministic state machine (`phase`, `head_sha`, `plan_approved`, `plan_hash`, `eval_rounds`, `eval_in_progress`, `dead_ends`).
-- `research.md`: Hypotheses, empirical probe commands, raw outputs, `PROVED`/`FALSIFIED` conclusions, and dead ends.
-- `plan.md`: Two-layer specification locked by SHA-256 hash on human approval.
-- `evaluation.md`: Append-only record of independent Evaluator verdicts.
+- `state.json`: Deterministic state machine (`phase`, `cycle`, `head_sha`, `plan_approved`, `plan_hash`, `eval_rounds`, `total_eval_rounds`, `eval_in_progress`, `last_failure_class`, `recommended_next`, `stashes`, `dead_ends`).
+- `research.md`: Hypotheses, empirical probe commands, raw outputs, `PROVED`/`FALSIFIED` conclusions, dead ends, and `## Cycle <N> Follow-up Research` sections when returning from `blocked`.
+- `plan.md`: Two-layer specification locked by SHA-256 hash on human approval. When retreating from `blocked`, the failed plan is cold-archived to `plan.cycle-<N>.md` (excluded from default Plan re-entry reads to avoid anchoring bias) and `plan.md` is reset to a clean template.
+- `evaluation.md`: Append-only two-layer record (`Human Judgment Brief` + `Evidence & Working Tree Snapshot`) of independent Evaluator verdicts, manual `block` entries, and `--stash` references.
 
 Active task selection per repository is stored in `~/.codex/work/<repo-slug>/CURRENT`.
 
@@ -38,7 +38,12 @@ In Codex CLI 0.115+, custom agent `.toml` files inherit the parent session's san
 
 1. `rpi_ctl.py eval-begin` snapshots `git status --porcelain`, `git diff`, and `git diff --cached` as `pre_eval_tree_hash` and sets `eval_in_progress = true`.
 2. While `eval_in_progress == true`, `hook_pre_tool_use.py` blocks any repository file mutation with `exit 2`.
-3. `rpi_ctl.py eval-end` recomputes the working-tree hash and fails non-zero if any repository file changed during evaluation.
+3. `rpi_ctl.py eval-end` recomputes the working-tree hash and, if any repository file changed during evaluation, transitions immediately to `phase = "blocked"`, records the violation and working-tree snapshot in `evaluation.md` and `dead_ends`, and fails non-zero.
+
+### E. Post-Evaluation Failure Recovery & Anti-Debt Controls
+- **Failure Classification & Early Retreat**: `eval-end --verdict FAIL` accepts `--failure-class <impl_gap|plan_flaw|research_gap>`. Only `impl_gap` permits a 2nd fix round in the same Implement session (`max_eval_rounds = 2` per cycle). `plan_flaw`, `research_gap`, a 2nd `impl_gap` failure, or a Read-Only violation transitions directly to `blocked`.
+- **Two-Layer `evaluation.md` & Clean Re-entry**: Every `blocked` transition logs a plain-terms `Human Judgment Brief` (broken assumption, dead end, recommended next phase, human decision needed) plus a `git diff --stat` / `git status --short` snapshot so humans never have to reverse-engineer failed diffs. Failed changes stay in the working tree for inspection while `blocked`, and returning via `rpi_ctl.py start-plan` or `start-research` enforces a clean tree (with `--stash` for non-destructive `git stash push -u` archiving).
+- **Cycle Accounting & Cold Plan Archival**: Returning from `blocked` increments `cycle`, resets per-cycle `eval_rounds` to `0` (while tracking `total_eval_rounds`), cold-archives `plan.md` to `plan.cycle-<N>.md`, and resets `plan.md` to a blank template so the new Plan session drafts cleanly from `research.md`, `evaluation.md`, and `dead_ends` without anchoring bias.
 
 ## 3. State Machine
 
@@ -51,10 +56,11 @@ stateDiagram-v2
     plan_approved --> implementing: rpi_ctl start-implement (hash + HEAD verified)
     implementing --> evaluating: rpi_ctl eval-begin (snapshot tree hash)
     evaluating --> done: rpi_ctl eval-end --verdict PASS (clears CURRENT)
-    evaluating --> implementing: eval-end FAIL (round < 2)
-    evaluating --> blocked: eval-end FAIL (round == 2)
+    evaluating --> implementing: eval-end FAIL (impl_gap, round < 2)
+    evaluating --> blocked: eval-end FAIL (round == 2 / plan_flaw / research_gap / read-only violation)
     implementing --> blocked: rpi_ctl block (re-plan trigger / broken assumption)
-    blocked --> plan_draft: rpi_ctl start-plan (new cold session)
+    blocked --> plan_draft: rpi_ctl start-plan [--stash] (cycle+1, eval_rounds=0, archive plan)
+    blocked --> research_in_progress: rpi_ctl start-research [--stash] (cycle+1, eval_rounds=0, archive plan)
 ```
 
 ## 4. Hook Enforcement Matrix
@@ -62,8 +68,8 @@ stateDiagram-v2
 | Event | When Active | Condition | Action |
 | :--- | :--- | :--- | :--- |
 | `PreToolUse` | Always | Catastrophic shell command (`rm -rf /`, `rm -rf ~`, `git push -f`, `git reset --hard` on `main`/`master`) | `exit 2` (block) |
-| `PreToolUse` | Active RPI task | Repo mutation while `eval_in_progress == true` | `exit 2` (block) |
-| `PreToolUse` | Active RPI task | Repo mutation while `phase == plan_draft` or `blocked` | `exit 2` (block) |
+| `PreToolUse` | Active RPI task | Repo mutation (including mutating `git` / `git stash` commands) while `eval_in_progress == true` | `exit 2` (block) |
+| `PreToolUse` | Active RPI task | Repo mutation (including mutating `git` / `git stash` commands) while `phase == plan_draft` or `blocked` | `exit 2` (block) |
 | `PreToolUse` | Active RPI task | Repo mutation while `phase == implementing` and `plan.md` unapproved or hash mismatch | `exit 2` (block) |
 | `PreToolUse` | Any | Edits inside `$RPI_WORK_ROOT` (`~/.codex/work`) or `rpi_ctl.py` calls | `exit 0` (allow) |
 | `Stop` | `phase == research_in_progress` | `git status --porcelain` non-empty (and `stop_hook_active` false) | `exit 2` (block) |
